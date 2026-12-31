@@ -1,5 +1,4 @@
 # language: YAML, file: .github/workflows/build.yml
-# 1) ensure rlimit stubs  2) go mod tidy (generates go.sum)  3) build verify  4) commit back
 name: Generate go.sum & build
 
 on:
@@ -27,17 +26,19 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          # go.mod says 1.27.1 — not released yet. Use stable and let
-          # GOTOOLCHAIN=auto pull toolchain if go.mod demands higher.
           go-version: 'stable'
           cache: false
 
-      - name: Export Go env
+      - name: Show Go version and relax go.mod
         run: |
-          echo "GOTOOLCHAIN=auto" >> $GITHUB_ENV
           go version
+          # go.mod demands 1.27.1 which is not released.
+          # Rewrite to the installed toolchain's minor so tidy/build proceed.
+          INSTALLED=$(go env GOVERSION | sed 's/^go//')
+          echo "installed: $INSTALLED"
+          sed -i -E "s/^go [0-9]+\.[0-9]+(\.[0-9]+)?/go ${INSTALLED}/" go.mod
+          head -5 go.mod
 
-      # ── 1. Ensure rlimit.go exists ─────────────────────────────────────
       - name: Ensure rlimit.go (unix)
         run: |
           if [ ! -f rlimit.go ]; then
@@ -48,8 +49,6 @@ package main
 
 import "syscall"
 
-// raiseNofileLimit bumps RLIMIT_NOFILE soft limit up to hard limit.
-// Needed for 2000 concurrent goroutines each holding a socket.
 func raiseNofileLimit() {
 	var lim syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
@@ -61,12 +60,9 @@ func raiseNofileLimit() {
 	}
 }
 EOF
-            echo "created rlimit.go"
-          else
-            echo "rlimit.go present — skipping"
           fi
 
-      - name: Ensure rlimit_windows.go exists
+      - name: Ensure rlimit_windows.go
         run: |
           if [ ! -f rlimit_windows.go ]; then
             cat > rlimit_windows.go <<'EOF'
@@ -76,18 +72,13 @@ package main
 
 func raiseNofileLimit() {}
 EOF
-            echo "created rlimit_windows.go"
-          else
-            echo "rlimit_windows.go present — skipping"
           fi
 
-      # ── 2. Tidy modules → generates go.sum ─────────────────────────────
       - name: go mod tidy
         run: |
           go mod tidy
           go mod download
 
-      # ── 3. Commit go.sum BEFORE build, so even a failed build leaves it ──
       - name: Commit go.sum + stubs
         run: |
           git config user.name  "github-actions[bot]"
@@ -100,7 +91,6 @@ EOF
             echo "nothing to commit"
           fi
 
-      # ── 4. Build verify (Linux) ────────────────────────────────────────
       - name: Build verify
         run: |
           go build -ldflags="-w -s" -o out .
