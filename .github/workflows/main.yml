@@ -1,4 +1,4 @@
-# language: YAML, file: .github/workflows/build.yml
+# language: YAML, file: .github/workflows/main.yml
 name: Generate go.sum & build
 
 on:
@@ -9,7 +9,7 @@ on:
       - 'go.sum'
       - 'main.go'
       - 'rlimit*.go'
-      - '.github/workflows/build.yml'
+      - '.github/workflows/main.yml'
 
 permissions:
   contents: write
@@ -32,47 +32,20 @@ jobs:
       - name: Show Go version and relax go.mod
         run: |
           go version
-          # go.mod demands 1.27.1 which is not released.
-          # Rewrite to the installed toolchain's minor so tidy/build proceed.
           INSTALLED=$(go env GOVERSION | sed 's/^go//')
           echo "installed: $INSTALLED"
           sed -i -E "s/^go [0-9]+\.[0-9]+(\.[0-9]+)?/go ${INSTALLED}/" go.mod
           head -5 go.mod
 
-      - name: Ensure rlimit.go (unix)
+      - name: Ensure rlimit stubs
         run: |
           if [ ! -f rlimit.go ]; then
-            cat > rlimit.go <<'EOF'
-//go:build unix
-
-package main
-
-import "syscall"
-
-func raiseNofileLimit() {
-	var lim syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
-		return
-	}
-	if lim.Cur < lim.Max {
-		lim.Cur = lim.Max
-		_ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim)
-	}
-}
-EOF
+            echo 'Ly9nbzpidWlsZCB1bml4CgpwYWNrYWdlIG1haW4KCmltcG9ydCAic3lzY2FsbCIKCmZ1bmMgcmFpc2VOb2ZpbGVMaW1pdCgpIHsKCXZhciBsaW0gc3lzY2FsbC5SbGltaXQKCWlmIGVyciA6PSBzeXNjYWxsLkdldHJsaW1pdChzeXNjYWxsLlJMSU1JVF9OT0ZJTEUsICZsaW0pOyBlcnIgIT0gbmlsIHsKCQlyZXR1cm4KCX0KCWlmIGxpbS5DdXIgPCBsaW0uTWF4IHsKCQlsaW0uQ3VyID0gbGltLk1heAoJCV8gPSBzeXNjYWxsLlNldHJsaW1pdChzeXNjYWxsLlJMSU1JVF9OT0ZJTEUsICZsaW0pCgl9Cn0K' | base64 -d > rlimit.go
           fi
-
-      - name: Ensure rlimit_windows.go
-        run: |
           if [ ! -f rlimit_windows.go ]; then
-            cat > rlimit_windows.go <<'EOF'
-//go:build windows
-
-package main
-
-func raiseNofileLimit() {}
-EOF
+            echo 'Ly9nbzpidWlsZCB3aW5kb3dzCgpwYWNrYWdlIG1haW4KCmZ1bmMgcmFpc2VOb2ZpbGVMaW1pdCgpIHt9Cg==' | base64 -d > rlimit_windows.go
           fi
+          ls -la rlimit*.go
 
       - name: go mod tidy
         run: |
