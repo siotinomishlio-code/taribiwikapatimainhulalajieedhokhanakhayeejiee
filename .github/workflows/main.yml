@@ -1,0 +1,45 @@
+# language: YAML, file: .github/workflows/gen-gosum.yml
+# go.sum generate karta hai aur same branch pe commit back karta hai
+name: Generate go.sum
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+
+permissions:
+  contents: write
+
+jobs:
+  gosum:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.1'
+          cache: false
+
+      - name: Tidy modules
+        run: |
+          go mod tidy
+          go mod download
+
+      - name: Commit go.sum if changed
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain go.sum)" ]; then
+            git add go.sum
+            git commit -m "chore: generate go.sum [skip ci]"
+            git push
+          else
+            echo "go.sum unchanged"
+          fi
