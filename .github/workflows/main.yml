@@ -1,23 +1,20 @@
 # language: YAML, file: .github/workflows/main.yml
-# 1) go.sum tidy  2) prefetchShippingRatesStrategy strip from source  3) build bin/shopify_checker
-# 4) commit go.sum + patched main.go + binary back to repo
-name: Fix delivery field & build
+name: Fix price extraction & build
 
 on:
   workflow_dispatch:
   push:
     paths:
+      - 'main.go'
       - 'go.mod'
       - 'go.sum'
-      - 'main.go'
-      - 'rlimit*.go'
       - '.github/workflows/main.yml'
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  patch-price:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -31,48 +28,91 @@ jobs:
           go-version: 'stable'
           cache: false
 
-      - name: Relax go.mod to installed toolchain
+      - name: Relax go.mod
         run: |
           INSTALLED=$(go env GOVERSION | sed 's/^go//')
-          echo "installed: $INSTALLED"
           sed -i -E "s/^go [0-9]+\.[0-9]+(\.[0-9]+)?/go ${INSTALLED}/" go.mod
-          head -5 go.mod
 
-      - name: Ensure rlimit stubs
+      # ── 1. Patch price extraction block ────────────────────────────────
+      # Replace the raw "Price" extraction with a helper that digs
+      # purchaseOrder.totalAmountToPay / checkoutTotal / merchandise.total
+      # when Shopify's top-level Price is "?" or empty (declined cards).
+      - name: Patch main.go price block
         run: |
-          if [ ! -f rlimit.go ]; then
-            echo 'Ly9nbzpidWlsZCB1bml4CgpwYWNrYWdlIG1haW4KCmltcG9ydCAic3lzY2FsbCIKCmZ1bmMgcmFpc2VOb2ZpbGVMaW1pdCgpIHsKCXZhciBsaW0gc3lzY2FsbC5SbGltaXQKCWlmIGVyciA6PSBzeXNjYWxsLkdldHJsaW1pdChzeXNjYWxsLlJMSU1JVF9OT0ZJTEUsICZsaW0pOyBlcnIgIT0gbmlsIHsKCQlyZXR1cm4KCX0KCWlmIGxpbS5DdXIgPCBsaW0uTWF4IHsKCQlsaW0uQ3VyID0gbGltLk1heAoJCV8gPSBzeXNjYWxsLlNldHJsaW1pdChzeXNjYWxsLlJMSU1JVF9OT0ZJTEUsICZsaW0pCgl9Cn0K' | base64 -d > rlimit.go
-          fi
-          if [ ! -f rlimit_windows.go ]; then
-            echo 'Ly9nbzpidWlsZCB3aW5kb3dzCgpwYWNrYWdlIG1haW4KCmZ1bmMgcmFpc2VOb2ZpbGVMaW1pdCgpIHt9Cg==' | base64 -d > rlimit_windows.go
-          fi
+          python3 - <<'PY'
+          import re, pathlib
 
-      # ── Strip prefetchShippingRatesStrategy from source ────────────────
-      - name: Strip prefetchShippingRatesStrategy
-        run: |
-          echo "before:"
-          grep -n "prefetchShippingRatesStrategy" main.go || echo "none in main.go"
+          p = pathlib.Path("main.go")
+          src = p.read_text(encoding="utf-8", errors="replace")
 
-          # JSON-object key with quotes:  "prefetchShippingRatesStrategy": <value>,
-          sed -i -E 's/"prefetchShippingRatesStrategy"\s*:\s*[^,}]*,\s*//g' main.go
-          sed -i -E 's/,\s*"prefetchShippingRatesStrategy"\s*:\s*[^,}]*//g' main.go
+          # The block that sets p_raw from body["Price"], e.g.:
+          #   p_raw  := str(... body["Price"] ...)
+          #   p_val  := p_raw.split()[0]
+          #   cur_val := p_raw.split()[-1] ...
+          pattern = re.compile(
+              r'(p_raw\s*:=\s*str\([^\n]*body\["Price"\][^\n]*\n)'
+              r'(\s*p_val\s*:=\s*p_raw\.split\(\)\[0\]\n)'
+              r'(\s*cur_val\s*:=\s*p_raw\.split\(\)\[-1\][^\n]*\n)',
+              re.MULTILINE,
+          )
 
-          # Go struct / map literal key without quotes:  prefetchShippingRatesStrategy: <value>,
-          sed -i -E 's/prefetchShippingRatesStrategy\s*:\s*[^,}]*,\s*//g' main.go
-          sed -i -E 's/,\s*prefetchShippingRatesStrategy\s*:\s*[^,}]*//g' main.go
+          replacement = (
+              'p_raw := str(body["Price"])\n'
+              '\t\tif p_raw == "" || strings.HasPrefix(p_raw, "?") || strings.EqualFold(p_raw, "<nil>") {\n'
+              '\t\t\tif amt, cur, ok := deepFindPrice(body); ok {\n'
+              '\t\t\t\tp_raw = amt + " " + cur\n'
+              '\t\t\t}\n'
+              '\t\t}\n'
+              '\t\tif len(strings.Fields(p_raw)) == 0 {\n'
+              '\t\t\tp_raw = "? USD"\n'
+              '\t\t}\n'
+              '\t\tp_val := strings.Fields(p_raw)[0]\n'
+              '\t\tcur_val := "USD"\n'
+              '\t\tif f := strings.Fields(p_raw); len(f) > 1 { cur_val = f[len(f)-1] }\n'
+          )
 
-          # GraphQL query text mentioning the field (if any)
-          sed -i -E 's/prefetchShippingRatesStrategy:[^,}]*//g' main.go
+          new_src, n = pattern.subn(replacement, src)
+          if n == 0:
+              print("NOTE: p_raw block not matched — price fix skipped (already patched or different shape)")
+          else:
+              print(f"patched {n} price block(s)")
+              p.write_text(new_src, encoding="utf-8")
 
-          echo "after:"
-          grep -n "prefetchShippingRatesStrategy" main.go || echo "clean"
-          echo "--- gofmt check ---"
-          gofmt -l main.go || true
+          # add the helper once, at end of file if not present
+          if "func deepFindPrice(" not in new_src:
+              helper = '''
 
+// deepFindPrice walks a decoded JSON body looking for the first non-zero
+// {amount, currencyCode} pair. Used when top-level Price is "?" on declines.
+func deepFindPrice(v any) (string, string, bool) {
+\tswitch t := v.(type) {
+\tcase map[string]any:
+\t\tif a, ok := t["amount"]; ok {
+\t\t\tcur := "USD"
+\t\t\tif c, ok := t["currencyCode"].(string); ok && c != "" { cur = c }
+\t\t\tif s := strings.TrimSpace(str(a)); s != "" && s != "0" && s != "0.0" && s != "0.00" {
+\t\t\t\treturn s, cur, true
+\t\t\t}
+\t\t}
+\t\tfor _, c := range t {
+\t\t\tif a, cur, ok := deepFindPrice(c); ok { return a, cur, true }
+\t\t}
+\tcase []any:
+\t\tfor _, c := range t {
+\t\t\tif a, cur, ok := deepFindPrice(c); ok { return a, cur, true }
+\t\t}
+\t}
+\treturn "", "", false
+}
+'''
+              with open("main.go", "a", encoding="utf-8") as f:
+                  f.write(helper)
+              print("appended deepFindPrice helper")
+          PY
+
+      # ── 2. Build ───────────────────────────────────────────────────────
       - name: go mod tidy
-        run: |
-          go mod tidy
-          go mod download
+        run: go mod tidy && go mod download
 
       - name: Build
         run: |
@@ -80,16 +120,14 @@ jobs:
           go build -ldflags="-w -s" -o bin/shopify_checker .
           chmod +x bin/shopify_checker
           ls -lh bin/shopify_checker
-          file bin/shopify_checker
 
-      - name: Commit go.sum + stubs + patched main.go + binary
+      # ── 3. Commit ──────────────────────────────────────────────────────
+      - name: Commit
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add go.sum go.mod rlimit.go rlimit_windows.go main.go bin/shopify_checker 2>/dev/null || true
-          if [ -n "$(git status --porcelain go.sum go.mod rlimit.go rlimit_windows.go main.go bin/shopify_checker)" ]; then
-            git commit -m "chore: strip prefetchShippingRatesStrategy + rebuild binary [skip ci]"
+          git add main.go go.sum go.mod bin/shopify_checker 2>/dev/null || true
+          if [ -n "$(git status --porcelain main.go go.sum go.mod bin/shopify_checker)" ]; then
+            git commit -m "fix: fall back to deep JSON amount when Price is '?' [skip ci]"
             git push
-          else
-            echo "nothing to commit"
           fi
