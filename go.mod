@@ -1,6 +1,6 @@
 module shopify_checker
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/bogdanfinn/fhttp v0.6.9
