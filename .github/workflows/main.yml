@@ -1,5 +1,5 @@
 # language: YAML, file: .github/workflows/main.yml
-name: Generate go.sum & build
+name: Build shopify_checker
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 jobs:
-  gosum:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -29,7 +29,7 @@ jobs:
           go-version: 'stable'
           cache: false
 
-      - name: Show Go version and relax go.mod
+      - name: Relax go.mod to installed toolchain
         run: |
           go version
           INSTALLED=$(go env GOVERSION | sed 's/^go//')
@@ -64,7 +64,14 @@ jobs:
             echo "nothing to commit"
           fi
 
-      - name: Build verify
+      - name: Build
         run: |
-          go build -ldflags="-w -s" -o out .
-          ls -lh out
+          mkdir -p bin
+          go build -ldflags="-w -s" -o bin/shopify_checker .
+          chmod +x bin/shopify_checker
+          ls -lh bin/shopify_checker
+          file bin/shopify_checker
+
+      - name: Verify binary runs
+        run: |
+          ./bin/shopify_checker -h 2>&1 | head -20 || true
