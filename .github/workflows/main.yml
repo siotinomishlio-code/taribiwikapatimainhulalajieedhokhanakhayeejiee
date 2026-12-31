@@ -1,5 +1,7 @@
 # language: YAML, file: .github/workflows/main.yml
-name: Build shopify_checker
+# 1) go.sum tidy  2) prefetchShippingRatesStrategy strip from source  3) build bin/shopify_checker
+# 4) commit go.sum + patched main.go + binary back to repo
+name: Fix delivery field & build
 
 on:
   workflow_dispatch:
@@ -32,7 +34,9 @@ jobs:
       - name: Relax go.mod to installed toolchain
         run: |
           INSTALLED=$(go env GOVERSION | sed 's/^go//')
+          echo "installed: $INSTALLED"
           sed -i -E "s/^go [0-9]+\.[0-9]+(\.[0-9]+)?/go ${INSTALLED}/" go.mod
+          head -5 go.mod
 
       - name: Ensure rlimit stubs
         run: |
@@ -43,34 +47,49 @@ jobs:
             echo 'Ly9nbzpidWlsZCB3aW5kb3dzCgpwYWNrYWdlIG1haW4KCmZ1bmMgcmFpc2VOb2ZpbGVMaW1pdCgpIHt9Cg==' | base64 -d > rlimit_windows.go
           fi
 
+      # ── Strip prefetchShippingRatesStrategy from source ────────────────
+      - name: Strip prefetchShippingRatesStrategy
+        run: |
+          echo "before:"
+          grep -n "prefetchShippingRatesStrategy" main.go || echo "none in main.go"
+
+          # JSON-object key with quotes:  "prefetchShippingRatesStrategy": <value>,
+          sed -i -E 's/"prefetchShippingRatesStrategy"\s*:\s*[^,}]*,\s*//g' main.go
+          sed -i -E 's/,\s*"prefetchShippingRatesStrategy"\s*:\s*[^,}]*//g' main.go
+
+          # Go struct / map literal key without quotes:  prefetchShippingRatesStrategy: <value>,
+          sed -i -E 's/prefetchShippingRatesStrategy\s*:\s*[^,}]*,\s*//g' main.go
+          sed -i -E 's/,\s*prefetchShippingRatesStrategy\s*:\s*[^,}]*//g' main.go
+
+          # GraphQL query text mentioning the field (if any)
+          sed -i -E 's/prefetchShippingRatesStrategy:[^,}]*//g' main.go
+
+          echo "after:"
+          grep -n "prefetchShippingRatesStrategy" main.go || echo "clean"
+          echo "--- gofmt check ---"
+          gofmt -l main.go || true
+
       - name: go mod tidy
         run: |
           go mod tidy
           go mod download
 
-      - name: Commit go.sum + stubs
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add go.sum go.mod rlimit.go rlimit_windows.go 2>/dev/null || true
-          if [ -n "$(git status --porcelain go.sum go.mod rlimit.go rlimit_windows.go)" ]; then
-            git commit -m "chore: generate go.sum + rlimit stubs [skip ci]"
-            git push
-          fi
-
-      - name: Build binary
+      - name: Build
         run: |
           mkdir -p bin
           go build -ldflags="-w -s" -o bin/shopify_checker .
           chmod +x bin/shopify_checker
           ls -lh bin/shopify_checker
+          file bin/shopify_checker
 
-      - name: Commit binary
+      - name: Commit go.sum + stubs + patched main.go + binary
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add bin/shopify_checker
-          if [ -n "$(git status --porcelain bin/shopify_checker)" ]; then
-            git commit -m "chore: build binary [skip ci]"
+          git add go.sum go.mod rlimit.go rlimit_windows.go main.go bin/shopify_checker 2>/dev/null || true
+          if [ -n "$(git status --porcelain go.sum go.mod rlimit.go rlimit_windows.go main.go bin/shopify_checker)" ]; then
+            git commit -m "chore: strip prefetchShippingRatesStrategy + rebuild binary [skip ci]"
             git push
+          else
+            echo "nothing to commit"
           fi
