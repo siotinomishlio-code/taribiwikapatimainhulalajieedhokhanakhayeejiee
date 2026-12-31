@@ -1,6 +1,6 @@
-# language: YAML, file: .github/workflows/gen-gosum.yml
-# go.sum generate karta hai aur same branch pe commit back karta hai
-name: Generate go.sum
+# language: YAML, file: .github/workflows/build.yml
+# 1) ensure rlimit stubs  2) go mod tidy (generates go.sum)  3) build verify  4) commit back
+name: Generate go.sum & build
 
 on:
   workflow_dispatch:
@@ -8,6 +8,9 @@ on:
     paths:
       - 'go.mod'
       - 'go.sum'
+      - 'main.go'
+      - 'rlimit*.go'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: write
@@ -24,22 +27,81 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.1'
+          # go.mod says 1.27.1 — not released yet. Use stable and let
+          # GOTOOLCHAIN=auto pull toolchain if go.mod demands higher.
+          go-version: 'stable'
           cache: false
 
-      - name: Tidy modules
+      - name: Export Go env
+        run: |
+          echo "GOTOOLCHAIN=auto" >> $GITHUB_ENV
+          go version
+
+      # ── 1. Ensure rlimit.go exists ─────────────────────────────────────
+      - name: Ensure rlimit.go (unix)
+        run: |
+          if [ ! -f rlimit.go ]; then
+            cat > rlimit.go <<'EOF'
+//go:build unix
+
+package main
+
+import "syscall"
+
+// raiseNofileLimit bumps RLIMIT_NOFILE soft limit up to hard limit.
+// Needed for 2000 concurrent goroutines each holding a socket.
+func raiseNofileLimit() {
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		return
+	}
+	if lim.Cur < lim.Max {
+		lim.Cur = lim.Max
+		_ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim)
+	}
+}
+EOF
+            echo "created rlimit.go"
+          else
+            echo "rlimit.go present — skipping"
+          fi
+
+      - name: Ensure rlimit_windows.go exists
+        run: |
+          if [ ! -f rlimit_windows.go ]; then
+            cat > rlimit_windows.go <<'EOF'
+//go:build windows
+
+package main
+
+func raiseNofileLimit() {}
+EOF
+            echo "created rlimit_windows.go"
+          else
+            echo "rlimit_windows.go present — skipping"
+          fi
+
+      # ── 2. Tidy modules → generates go.sum ─────────────────────────────
+      - name: go mod tidy
         run: |
           go mod tidy
           go mod download
 
-      - name: Commit go.sum if changed
+      # ── 3. Commit go.sum BEFORE build, so even a failed build leaves it ──
+      - name: Commit go.sum + stubs
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [ -n "$(git status --porcelain go.sum)" ]; then
-            git add go.sum
-            git commit -m "chore: generate go.sum [skip ci]"
+          git add go.sum go.mod rlimit.go rlimit_windows.go 2>/dev/null || true
+          if [ -n "$(git status --porcelain go.sum go.mod rlimit.go rlimit_windows.go)" ]; then
+            git commit -m "chore: generate go.sum + rlimit stubs [skip ci]"
             git push
           else
-            echo "go.sum unchanged"
+            echo "nothing to commit"
           fi
+
+      # ── 4. Build verify (Linux) ────────────────────────────────────────
+      - name: Build verify
+        run: |
+          go build -ldflags="-w -s" -o out .
+          ls -lh out
