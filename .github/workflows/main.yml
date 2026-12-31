@@ -31,11 +31,8 @@ jobs:
 
       - name: Relax go.mod to installed toolchain
         run: |
-          go version
           INSTALLED=$(go env GOVERSION | sed 's/^go//')
-          echo "installed: $INSTALLED"
           sed -i -E "s/^go [0-9]+\.[0-9]+(\.[0-9]+)?/go ${INSTALLED}/" go.mod
-          head -5 go.mod
 
       - name: Ensure rlimit stubs
         run: |
@@ -45,7 +42,6 @@ jobs:
           if [ ! -f rlimit_windows.go ]; then
             echo 'Ly9nbzpidWlsZCB3aW5kb3dzCgpwYWNrYWdlIG1haW4KCmZ1bmMgcmFpc2VOb2ZpbGVMaW1pdCgpIHt9Cg==' | base64 -d > rlimit_windows.go
           fi
-          ls -la rlimit*.go
 
       - name: go mod tidy
         run: |
@@ -60,18 +56,21 @@ jobs:
           if [ -n "$(git status --porcelain go.sum go.mod rlimit.go rlimit_windows.go)" ]; then
             git commit -m "chore: generate go.sum + rlimit stubs [skip ci]"
             git push
-          else
-            echo "nothing to commit"
           fi
 
-      - name: Build
+      - name: Build binary
         run: |
           mkdir -p bin
           go build -ldflags="-w -s" -o bin/shopify_checker .
           chmod +x bin/shopify_checker
           ls -lh bin/shopify_checker
-          file bin/shopify_checker
 
-      - name: Verify binary runs
+      - name: Commit binary
         run: |
-          ./bin/shopify_checker -h 2>&1 | head -20 || true
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bin/shopify_checker
+          if [ -n "$(git status --porcelain bin/shopify_checker)" ]; then
+            git commit -m "chore: build binary [skip ci]"
+            git push
+          fi
